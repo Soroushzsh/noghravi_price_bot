@@ -55,8 +55,8 @@ def test_prediction_caption_has_anchor_and_fields(settings):
     text = channel.prediction_caption(prediction)
     assert f"/predictions/#prediction-{prediction.id}" in text
     assert "صعودی" in text
-    assert "۶۲" in text
-    assert "۱۰۰٬۰۰۰" in text
+    assert "احتمال: ۶۲٪" in text
+    assert "۱۰۰٬۰۰۰ تا ۱۲۰٬۰۰۰ تومان" in text
 
 
 @pytest.mark.django_db
@@ -148,3 +148,49 @@ def test_dry_run_sends_nothing(settings, monkeypatch, tmp_path):
     assert called == []
     assert ChannelPost.objects.count() == 0
     assert BroadcastState.objects.count() == 0
+
+
+def test_send_photo_preserves_persian_utf8(settings, monkeypatch, tmp_path):
+    import io
+    from email import policy
+    from email.parser import BytesParser
+
+    settings.BALE_BOT_TOKEN = "test-token"
+    photo = tmp_path / "report.png"
+    photo.write_bytes(b"\x89PNG\r\n\x1a\n")
+    caption = "📄 چشم‌انداز نقره\nقیمت امروز ۴۴٫۹ دلار است."
+
+    def accept(request, timeout):
+        assert request.get_method() == "POST"
+        assert request.full_url.endswith("/sendPhoto")
+        header = f'Content-Type: {request.get_header("Content-type")}\r\n\r\n'
+        multipart = BytesParser(policy=policy.default).parsebytes(header.encode("ascii") + request.data)
+        fields = {part.get_param("name", header="Content-Disposition"): part for part in multipart.iter_parts()}
+        assert fields["chat_id"].get_payload(decode=True) == b"@noghre_time"
+        assert fields["caption"].get_content_charset() == "utf-8"
+        assert fields["caption"].get_payload(decode=True) == caption.encode("utf-8")
+        assert fields["caption"].get_content() == caption
+        assert fields["photo"].get_payload(decode=True) == photo.read_bytes()
+        return io.BytesIO(b'{"ok": true, "result": {"message_id": 42}}')
+
+    monkeypatch.setattr("urllib.request.urlopen", accept)
+    assert channel.send_photo("@noghre_time", photo, caption) == {"message_id": 42}
+
+
+@pytest.mark.django_db
+def test_corrupt_report_waits_for_corrected_text(settings, monkeypatch, tmp_path):
+    settings.BROADCAST_SHARE_DIR = str(tmp_path)
+    call_command("broadcast_posts", "--once")
+    sent = []
+    monkeypatch.setattr(channel, "send_photo", lambda _chat, _path, text: sent.append(text) or {"message_id": 42})
+    report = make_report(content_markdown="????? ????? ????", published_at=timezone.now() + timedelta(seconds=5))
+
+    call_command("broadcast_posts", "--once")
+    assert sent == []
+    assert ChannelPost.objects.get(object_id=report.pk, kind="report").attempts == 0
+
+    report.content_markdown = "## چشم‌انداز بازار نقره"
+    report.save(update_fields=["content_markdown"])
+    call_command("broadcast_posts", "--once")
+    call_command("broadcast_posts", "--once")
+    assert len(sent) == 1

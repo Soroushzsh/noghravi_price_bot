@@ -179,7 +179,12 @@ def send_photo(chat_id, photo_path, caption_text):
     boundary = uuid.uuid4().hex
     body = io.BytesIO()
     for name, value in (("chat_id", chat_id), ("caption", caption_text)):
-        body.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode("utf-8"))
+        body.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n'.encode("ascii"))
+        if name == "caption":
+            body.write(b"Content-Type: text/plain; charset=UTF-8\r\n")
+        body.write(b"\r\n")
+        body.write(str(value).encode("utf-8", errors="strict"))
+        body.write(b"\r\n")
     data = Path(photo_path).read_bytes()
     body.write(
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{Path(photo_path).name}\"\r\nContent-Type: image/png\r\n\r\n".encode("utf-8")

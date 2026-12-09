@@ -93,6 +93,10 @@ class Command(BaseCommand):
             return
         if post.attempts >= 5:
             return
+        fields = (obj.title, obj.summary, obj.content_markdown) if kind == "report" else (obj.summary, obj.horizon)
+        if any("\ufffd" in field or (field.count("?") >= 3 and field.count("?") > len(field) / 2) for field in fields):
+            self.stderr.write(f"{kind} {obj.pk}: source text appears corrupted; waiting for a correction")
+            return
         post.status = "sending"
         post.sending_at = now
         post.attempts += 1
