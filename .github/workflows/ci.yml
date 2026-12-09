@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master, noghre-time-website]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and Docker build
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_SETTINGS_MODULE: noghre_time.settings
+      DJANGO_SECRET_KEY: ci-only-secret-key-not-used-in-production
+      DJANGO_DEBUG: "true"
+      DATABASE_PATH: /tmp/ci-test.sqlite3
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run test suite
+        run: python -m pytest -q
+
+      - name: Build production image
+        run: docker build -t noghretime:ci .

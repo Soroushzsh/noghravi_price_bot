@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Prediction, Report
+from .models import ChannelPost, Prediction, Report
 
 
 @admin.register(Report)
@@ -49,3 +49,19 @@ class PredictionAdmin(admin.ModelAdmin):
     @admin.action(description="بایگانی پیش‌بینی‌های انتخاب‌شده")
     def archive_selected(self, request, queryset):
         queryset.update(status="archived")
+
+
+@admin.register(ChannelPost)
+class ChannelPostAdmin(admin.ModelAdmin):
+    list_display = ("kind", "object_id", "status", "attempts", "bale_message_id", "sent_at", "created_at")
+    list_filter = ("kind", "status")
+    readonly_fields = ("kind", "object_id", "status", "attempts", "bale_message_id", "error", "sending_at", "created_at", "sent_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

@@ -35,6 +35,16 @@ services:
       interval: 60s
       timeout: 10s
       retries: 3
+  broadcaster:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    command: ["python", "manage.py", "broadcast_posts", "--loop", "--interval", "60"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
