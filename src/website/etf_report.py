@@ -1,8 +1,7 @@
-"""Silver ETF market snapshots. Unverifiable data must not produce signals."""
+"""TSETMC silver-fund snapshots and indicative relative-value alerts."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from html.parser import HTMLParser
 import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -10,8 +9,9 @@ from zoneinfo import ZoneInfo
 
 TEHRAN = ZoneInfo("Asia/Tehran")
 SYMBOLS = ("نقرسا", "نقرابی", "نقرا", "نقرین", "ماه", "آرژان", "سیمین", "سیان", "سیلور", "سیلوا", "پلاتا", "نقراط", "نقراتی", "نقران", "نقرآمد", "نقرفام", "یاس", "سیگلو")
-SOURCE = "https://cdn.tsetmc.com/api/ClosingPrice/"
-NAV_URL = "https://bourseeye.com/funds/silver"
+API = "https://cdn.tsetmc.com/api/"
+MAX_AGE = timedelta(minutes=10)
+MIN_GROSS_GAP = Decimal("1.0")  # percentage points; a watchlist threshold, not expected profit
 
 
 def normalize(value):
@@ -25,9 +25,9 @@ def get_json(url):
 
 
 def market_watch():
-    params = {"market": 0, "withBestLimits": "true", "hEven": 0, "RefID": 0}
+    params = {"market": 0, "withBestLimits": "false", "hEven": 0, "RefID": 0}
     params.update({f"paperTypes[{i}]": i + 1 for i in range(9)})
-    data = get_json(SOURCE + "GetMarketWatch?" + urlencode(params)).get("marketwatch")
+    data = get_json(API + "ClosingPrice/GetMarketWatch?" + urlencode(params)).get("marketwatch")
     if not isinstance(data, list):
         raise ValueError("Invalid market watch response")
     return [x for x in data if normalize(x.get("lva", "")) in SYMBOLS]
@@ -40,8 +40,14 @@ class Quote:
     previous: Decimal
     volume: int
     timestamp: datetime
+    code: str = ""
+    nav: Decimal | None = None
+    nav_time: datetime | None = None
     bid: Decimal | None = None
+    bid_size: int = 0
     ask: Decimal | None = None
+    ask_size: int = 0
+    book_received: datetime | None = None
 
     @property
     def change(self):
@@ -56,24 +62,54 @@ def positive(value):
         return None
 
 
+def timestamp(date, time):
+    try:
+        return datetime.strptime(f"{int(date):08d}{int(time):06d}", "%Y%m%d%H%M%S").replace(tzinfo=TEHRAN)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def is_fresh(at, now):
+    return at is not None and timedelta(0) <= now - at <= MAX_AGE
+
+
 def read_quote(row, detail, now):
     info = detail.get("closingPriceInfo") or {}
     state = info.get("instrumentState") or {}
     if str(state.get("cEtaval", "")).strip() != "A":
         return None
     last, previous = positive(info.get("pDrCotVal")), positive(info.get("priceYesterday"))
+    at = timestamp(info.get("dEven"), info.get("hEven"))
     try:
-        timestamp = datetime.strptime(f"{int(info['dEven']):08d}{int(info['hEven']):06d}", "%Y%m%d%H%M%S").replace(tzinfo=TEHRAN)
         volume = int(info["qTotTran5J"])
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError, OverflowError):
         return None
-    if not last or not previous or volume <= 0 or not timedelta(0) <= now - timestamp <= timedelta(minutes=10):
+    if not last or not previous or volume <= 0 or not is_fresh(at, now):
         return None
-    levels = [x for x in row.get("blDs", []) if x.get("n") == 1]
+    return Quote(normalize(row["lva"]), last, previous, volume, at, str(row.get("insCode", "")))
+
+
+def enrich_quote(quote, nav_data, book_data, received):
+    """NAV carries an exchange timestamp; order book only has a retrieval time."""
+    nav = nav_data.get("etf") or {}
+    at = timestamp(nav.get("deven"), nav.get("hEven"))
+    nav_value = positive(nav.get("pRedTran"))
+    if str(nav.get("insCode", "")) != quote.code or not is_fresh(at, received):
+        nav_value = None
+    levels = book_data.get("bestLimits") or []
+    levels = [x for x in levels if x.get("number") == 1]
     book = levels[0] if len(levels) == 1 else {}
-    return Quote(normalize(row["lva"]), last, previous, volume, timestamp,
-                 positive(book.get("pmd")) if positive(book.get("qmd")) else None,
-                 positive(book.get("pmo")) if positive(book.get("qmo")) else None)
+    bid, ask = positive(book.get("pMeDem")), positive(book.get("pMeOf"))
+    try:
+        bid_size = int(book.get("qTitMeDem", 0))
+        ask_size = int(book.get("qTitMeOf", 0))
+    except (ValueError, TypeError, OverflowError):
+        bid_size = ask_size = 0
+    if not bid or not ask or bid > ask or bid_size <= 0 or ask_size <= 0:
+        bid = ask = None
+        bid_size = ask_size = 0
+    return Quote(quote.symbol, quote.last, quote.previous, quote.volume, quote.timestamp, quote.code,
+                 nav_value, at if nav_value else None, bid, bid_size, ask, ask_size, received if bid else None)
 
 
 def fetch_quotes(now):
@@ -83,95 +119,53 @@ def fetch_quotes(now):
             code = str(row["insCode"])
             if not code.isdigit():
                 continue
-            detail = get_json(SOURCE + "GetClosingPriceInfo/" + code)
+            detail = get_json(API + "ClosingPrice/GetClosingPriceInfo/" + code)
             quote = read_quote(row, detail, datetime.now(TEHRAN))
-            if quote:
-                quotes.append(quote)
+            if not quote:
+                continue
+            try:
+                nav = get_json(API + "Fund/GetETFByInsCode/" + code)
+                book = get_json(API + "BestLimits/" + code)
+                quote = enrich_quote(quote, nav, book, datetime.now(TEHRAN))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            quotes.append(quote)
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return quotes
 
 
-class NavTable(HTMLParser):
-    """Read the first fund table; fail closed if its structure changes."""
-    def __init__(self):
-        super().__init__()
-        self.in_body = False
-        self.finished = False
-        self.in_cell = False
-        self.row = None
-        self.cell = None
-        self.rows = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "tbody" and not self.finished:
-            self.in_body = True
-        elif self.in_body and tag == "tr":
-            self.row = []
-        elif self.in_body and self.row is not None and tag in ("td", "th"):
-            self.in_cell = True
-            self.cell = []
-
-    def handle_data(self, data):
-        if self.in_cell:
-            self.cell.append(data)
-
-    def handle_endtag(self, tag):
-        if self.in_body and tag in ("td", "th") and self.in_cell:
-            self.row.append(" ".join(self.cell))
-            self.in_cell = False
-        elif self.in_body and tag == "tr" and self.row:
-            self.rows.append(self.row)
-            self.row = None
-        elif tag == "tbody" and self.in_body:
-            self.in_body = False
-            self.finished = True
+def opportunity(quotes, now):
+    eligible = [q for q in quotes if q.nav and q.bid and q.ask and q.bid_size and q.ask_size
+                and is_fresh(q.timestamp, now) and is_fresh(q.nav_time, now)
+                and is_fresh(q.book_received, now)]
+    candidates = [(high.bid / high.nav * 100 - low.ask / low.nav * 100, low, high)
+                  for low in eligible for high in eligible if low.symbol != high.symbol]
+    if not candidates:
+        return None
+    gap, low, high = max(candidates, key=lambda x: x[0])
+    return (gap, low, high) if gap >= MIN_GROSS_GAP else None
 
 
-def parse_nav(html):
-    parser = NavTable()
-    parser.feed(html)
-    result = {}
-    digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    for row in parser.rows:
-        if len(row) < 4 or "امروز" not in row[3]:
-            continue
-        # Match complete words; e.g. نقرا must not match نقرابی.
-        words = normalize(row[0]).split()
-        matches = [symbol for symbol in SYMBOLS if symbol in words]
-        if len(matches) != 1:
-            continue
-        value = row[3].translate(digits).replace("٬", "").split()[0]
-        nav_toman = positive(value)
-        if nav_toman:
-            result[matches[0]] = nav_toman * 10  # page values are in toman
-    return result
-
-
-def fetch_nav():
-    request = Request(NAV_URL, headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(request, timeout=15) as response:
-        return parse_nav(response.read(2_000_000).decode("utf-8"))
-
-
-def render_report(quotes, now, navs=None):
+def render_report(quotes, now):
     if len(quotes) < 3:
         raise ValueError("Fewer than three fresh, open silver funds")
     lines = ["📊 گزارش صندوق‌های نقره", now.astimezone(TEHRAN).strftime("%Y/%m/%d | %H:%M تهران"), "", "نماد | آخرین معامله (ریال) | تغییر"]
-    for quote in sorted(quotes, key=lambda x: x.volume, reverse=True):
-        lines.append(f"{quote.symbol} | {quote.last:,.0f} | {quote.change:+.2f}٪")
-    navs = navs or {}
-    comparable = [(q, (q.last / navs[q.symbol] - 1) * 100) for q in quotes if q.symbol in navs]
+    for q in sorted(quotes, key=lambda x: x.volume, reverse=True):
+        lines.append(f"{q.symbol} | {q.last:,.0f} | {q.change:+.2f}٪")
     lines.append("")
-    if len(comparable) >= 2:
-        low = min(comparable, key=lambda x: x[1])
-        high = max(comparable, key=lambda x: x[1])
-        spread = high[1] - low[1]
-        lines += [f"🔎 اختلاف تقریبی حباب: {low[0].symbol} {low[1]:+.2f}٪ تا {high[0].symbol} {high[1]:+.2f}٪؛ فاصله {spread:.2f} واحد درصد.",
-                  "این مقایسه فقط برای بررسی است؛ NAV روزانه و گرد شده است و معامله بدون ریسک یا سود تضمین‌شده نیست."]
+    signal = opportunity(quotes, now)
+    if signal:
+        gap, low, high = signal
+        lines += [f"🔎 هشدار اختلاف ارزش نسبی: {low.symbol} در برابر {high.symbol}",
+                  f"{low.symbol}: عرضه {low.ask:,.0f} ریال ({low.ask_size:,} واحد)، NAV ابطال {low.nav:,.0f} ریال؛ زمان NAV {low.nav_time:%H:%M:%S}",
+                  f"{high.symbol}: تقاضا {high.bid:,.0f} ریال ({high.bid_size:,} واحد)، NAV ابطال {high.nav:,.0f} ریال؛ زمان NAV {high.nav_time:%H:%M:%S}",
+                  f"اختلاف نسبت قیمت به NAV: {gap:.2f} واحد درصد پیش از هزینه‌ها.",
+                  f"دریافت سفارش‌ها: {low.book_received:%H:%M:%S} و {high.book_received:%H:%M:%S}؛ زمان ثبت سفارش در داده مشخص نیست.",
+                  f"تابلوها: https://www.tsetmc.com/instInfo/{low.code} | https://www.tsetmc.com/instInfo/{high.code}"]
     else:
-        lines.append("🔎 داده کافی NAV روز برای مقایسه صندوق‌ها در دسترس نیست.")
-    lines += ["کارمزد، عمق سفارش و امکان پوشش بررسی نشده؛ سیگنال معاملاتی قابل اتکا صادر نشد.",
-              "قیمت واحدها به‌تنهایی معیار آربیتراژ نیست. آخرین معامله هر نماد حداکثر ۱۰ دقیقه پیش ثبت شده است.",
-              "منابع: tsetmc.com و bourseeye.com/funds/silver | صرفاً اطلاع‌رسانی"]
+        lines.append("🔎 اختلاف قابل بررسی با داده تازه و آستانه ۱ واحد درصد یافت نشد؛ نبود داده نیز ممکن است علت باشد.")
+    lines += ["این هشدار آربیتراژ بدون ریسک یا سود تضمینی نیست: ترکیب دارایی‌ها، کارمزد، لغزش و امکان فروش/پوشش می‌تواند متفاوت باشد.",
+              "برای جابه‌جایی، فروش صندوق دوم به داشتن واحد یا امکان فروش مجاز نیاز دارد. نرخ‌ها ممکن است تغییر کنند.",
+              "منبع: tsetmc.com | صرفاً اطلاع‌رسانی"]
     return "\n".join(lines)

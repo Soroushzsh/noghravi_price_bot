@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from website.etf_report import TEHRAN, Quote, parse_nav, read_quote, render_report
+from website.etf_report import TEHRAN, Quote, enrich_quote, opportunity, read_quote, render_report
 from website.management.commands.broadcast_etf import Command
 from website.models import ChannelPost
 
@@ -18,21 +18,33 @@ def detail(when, state="A"):
 def test_quote_requires_recent_open_market_and_valid_volume():
     row = {"lva": "نقران", "blDs": [{"n": 1, "pmd": 999, "qmd": 10, "pmo": 1001, "qmo": 5}]}
     quote = read_quote(row, detail(NOW - timedelta(minutes=2)), NOW)
-    assert quote.bid == Decimal("999") and quote.ask == Decimal("1001")
+    assert quote.symbol == "نقران"
     assert read_quote(row, detail(NOW - timedelta(minutes=11)), NOW) is None
     assert read_quote(row, detail(NOW, "S"), NOW) is None
 
 
-def test_nav_uses_only_today_and_matches_whole_symbols():
-    html = "<table><tbody><tr><th>صندوق نقرابی فیروزه</th><td>۱۰۰</td><td>۱٪</td><td>۱٬۰۰۰ امروز</td></tr><tr><th>صندوق نقرا زاگرس</th><td>۱۰۰</td><td>۱٪</td><td>۸۰۰ دیروز</td></tr></tbody></table>"
-    assert parse_nav(html) == {"نقرابی": Decimal("10000")}
+def enriched(symbol, code, nav, bid, ask, at=NOW):
+    quote = Quote(symbol, Decimal(1000), Decimal(1000), 100, NOW, code)
+    nav_data = {"etf": {"insCode": code, "deven": int(at.strftime("%Y%m%d")), "hEven": int(at.strftime("%H%M%S")), "pRedTran": nav}}
+    book = {"bestLimits": [{"number": 1, "pMeDem": bid, "qTitMeDem": 100, "pMeOf": ask, "qTitMeOf": 200}]}
+    return enrich_quote(quote, nav_data, book, NOW)
+
+
+def test_nav_timestamp_and_order_book_guards():
+    q = enriched("نقران", "1", 1000, 1000, 1001)
+    assert q.nav == Decimal(1000) and q.ask == Decimal(1001)
+    assert enriched("نقران", "1", 1000, 1000, 1001, NOW - timedelta(minutes=11)).nav is None
+    assert enriched("نقران", "1", 1000, 1001, 1000).bid is None
 
 
 def test_report_compares_premiums_not_absolute_prices():
-    quotes = [Quote("نقران", Decimal(110), Decimal(100), 200, NOW), Quote("سیلور", Decimal(190), Decimal(200), 100, NOW), Quote("سیمین", Decimal(100), Decimal(100), 10, NOW)]
-    report = render_report(quotes, NOW, {"نقران": Decimal(100), "سیلور": Decimal(200)})
-    assert "15.00" in report
-    assert "سیگنال معاملاتی قابل اتکا صادر نشد" in report
+    quotes = [enriched("نقران", "1", 1000, 1080, 1090), enriched("سیلور", "2", 2000, 1890, 1900), Quote("سیمین", Decimal(100), Decimal(100), 10, NOW)]
+    report = render_report(quotes, NOW)
+    assert "13.00" in report
+    assert "هشدار اختلاف ارزش نسبی" in report
+    assert "زمان ثبت سفارش در داده مشخص نیست" in report
+    assert opportunity(quotes, NOW + timedelta(minutes=11)) is None
+    assert opportunity([enriched("نقران", "1", 1000, 999, 1000), enriched("سیلور", "2", 1000, 1000, 1001)], NOW) is None
     with pytest.raises(ValueError):
         render_report(quotes[:2], NOW)
 
@@ -42,7 +54,6 @@ def test_publisher_deduplicates_an_hour(monkeypatch, settings):
     monkeypatch.setenv("ETF_REPORT_ENABLED", "true")
     monkeypatch.setattr("website.management.commands.broadcast_etf.timezone.now", lambda: NOW)
     monkeypatch.setattr("website.etf_report.fetch_quotes", lambda now: [Quote(s, Decimal(100), Decimal(100), 10, NOW) for s in ("نقران", "سیلور", "سیمین")])
-    monkeypatch.setattr("website.etf_report.fetch_nav", lambda: {})
     sent = []
     monkeypatch.setattr("website.channel.send_text", lambda chat_id, text: sent.append(text) or {"message_id": 42})
     settings.BALE_BOT_TOKEN, settings.BALE_CHANNEL_ID = "test", "test"
@@ -57,7 +68,6 @@ def test_uncertain_send_does_not_retry(monkeypatch, settings):
     monkeypatch.setenv("ETF_REPORT_ENABLED", "true")
     monkeypatch.setattr("website.management.commands.broadcast_etf.timezone.now", lambda: NOW)
     monkeypatch.setattr("website.etf_report.fetch_quotes", lambda now: [Quote(s, Decimal(100), Decimal(100), 10, NOW) for s in ("نقران", "سیلور", "سیمین")])
-    monkeypatch.setattr("website.etf_report.fetch_nav", lambda: {})
     calls = []
     def fail(chat_id, text):
         calls.append(text)

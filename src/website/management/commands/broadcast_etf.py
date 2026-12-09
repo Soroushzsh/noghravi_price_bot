@@ -34,11 +34,7 @@ class Command(BaseCommand):
         if not dry_run and (now.weekday() not in (5, 6, 0, 1, 2) or now.hour not in range(12, 19) or now.minute > 2):
             return
         quotes = etf_report.fetch_quotes(now)
-        try:
-            navs = etf_report.fetch_nav()
-        except (OSError, ValueError):
-            navs = {}
-        text = etf_report.render_report(quotes, now, navs)
+        text = etf_report.render_report(quotes, timezone.now().astimezone(etf_report.TEHRAN))
         if dry_run:
             self.stdout.write(text)
             return
