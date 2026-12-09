@@ -55,8 +55,8 @@ def test_prediction_caption_has_anchor_and_fields(settings):
     text = channel.prediction_caption(prediction)
     assert f"/predictions/#prediction-{prediction.id}" in text
     assert "صعودی" in text
-    assert "۶۲" not in text and "62" in text
-    assert "100,000" in text
+    assert "۶۲" in text
+    assert "۱۰۰٬۰۰۰" in text
 
 
 @pytest.mark.django_db

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 from django.conf import settings
@@ -15,6 +16,17 @@ INK = "#2b2523"
 MUTED = "#7a6f68"
 PAPER = "#f6f3ee"
 CARD_W, CARD_H = 1200, 630
+
+_FA_DIGITS = str.maketrans("0123456789.", "۰۱۲۳۴۵۶۷۸۹٫")
+
+
+def _fa_number(value):
+    number = Decimal(str(value))
+    if number == number.to_integral_value():
+        text = f"{int(number):,}"
+    else:
+        text = f"{number.normalize():f}"
+    return text.replace(",", "٬").translate(_FA_DIGITS)
 
 
 def _shape(text):
@@ -48,11 +60,6 @@ def _trim(text, limit):
     return f"{cut}…"
 
 
-def _confidence(value):
-    number = float(value)
-    return f"{number:.0f}" if number == int(number) else f"{number:g}"
-
-
 def report_url(report):
     return f"{settings.SITE_URL.rstrip('/')}/reports/{report.slug}/"
 
@@ -81,10 +88,10 @@ def prediction_caption(prediction):
         "",
         _trim(prediction.summary, 350),
         "",
-        f"جهت: {prediction.get_direction_display()} | احتمال: {_confidence(prediction.confidence)}٪ | افق: {prediction.horizon}",
+        f"جهت: {prediction.get_direction_display()} | احتمال: {_fa_number(prediction.confidence)}٪ | افق: {prediction.horizon}",
     ]
     if prediction.target_low and prediction.target_high:
-        lines.append(f"بازه هدف: {prediction.target_low:,} تا {prediction.target_high:,} تومان")
+        lines.append(f"بازه هدف: {_fa_number(prediction.target_low)} تا {_fa_number(prediction.target_high)} تومان")
     lines += ["", f"🔗 {prediction_url(prediction)}"]
     return "\n".join(lines)
 
@@ -130,7 +137,7 @@ def render_report_card(report, path):
         draw.text((CARD_W - 80, y), _shape(line), font=_font(False, 30), fill=MUTED, anchor="ra")
         y += 44
     date = timezone.localtime(report.published_at or timezone.now()).strftime("%Y/%m/%d")
-    draw.text((CARD_W - 80, 520), _shape(date), font=_font(False, 26), fill=MUTED, anchor="ra")
+    draw.text((CARD_W - 80, 520), _shape(date.translate(_FA_DIGITS)), font=_font(False, 26), fill=MUTED, anchor="ra")
     image.save(path, "PNG", optimize=True)
     return path
 
@@ -141,12 +148,12 @@ def render_prediction_card(prediction, path):
     draw.text((CARD_W - 80, 190), _shape(prediction.get_direction_display()), font=_font(True, 96), fill=BRAND, anchor="ra")
     draw.text((CARD_W - 80, 300), _shape(prediction.horizon), font=_font(False, 34), fill=INK, anchor="ra")
     if prediction.target_low and prediction.target_high:
-        target = f"{prediction.target_low:,} تا {prediction.target_high:,} تومان"
+        target = f"{_fa_number(prediction.target_low)} تا {_fa_number(prediction.target_high)} تومان"
         draw.text((CARD_W - 80, 356), _shape(target), font=_font(False, 30), fill=MUTED, anchor="ra")
-    draw.text((80, 250), _shape(f"{_confidence(prediction.confidence)}٪"), font=_font(True, 120), fill=BRAND, anchor="la")
+    draw.text((80, 250), _shape(f"{_fa_number(prediction.confidence)}٪"), font=_font(True, 120), fill=BRAND, anchor="la")
     draw.text((84, 392), _shape("احتمال"), font=_font(False, 28), fill=MUTED, anchor="la")
     date = timezone.localtime(prediction.published_at or timezone.now()).strftime("%Y/%m/%d")
-    draw.text((CARD_W - 80, 520), _shape(date), font=_font(False, 26), fill=MUTED, anchor="ra")
+    draw.text((CARD_W - 80, 520), _shape(date.translate(_FA_DIGITS)), font=_font(False, 26), fill=MUTED, anchor="ra")
     image.save(path, "PNG", optimize=True)
     return path
 
