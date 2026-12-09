@@ -46,3 +46,10 @@ The public pages are `/`, `/price/`, `/chart/`, `/reports/`, `/predictions/`, an
 The channel’s `🌍 XAG` line comes from Gold API’s free, unauthenticated USD-per-troy-ounce endpoint. If that external quote is unavailable, the local silver message is still published without the line.
 
 Premium (حباب) is calculated as each valid Iranian source price minus the global XAG price converted with the configured USDT quote: `XAG USD/oz × USDT Toman/USD ÷ 31.1034768`. The message includes each source premium and the same-weighted average premium; missing global inputs omit premium lines without blocking publication.
+# Silver ETF reports
+
+The optional `etf-reporter` worker posts hourly at 12:00–18:00 Tehran time, Saturday through Wednesday, when at least three eligible funds have traded within the previous 10 minutes. Set `ETF_REPORT_ENABLED=true` only after review and after disabling any overlapping scheduler. It defaults to false. `python manage.py broadcast_etf --dry-run` fetches and prints a report without sending or recording a post.
+
+Prices, last-trade timestamps, and market state come from TSETMC. The NAV comparison uses the latest value labelled today in the public BourseEye silver-fund table, which is quoted in rounded toman and may lag market prices. This comparison is indicative and is not an executable arbitrage or a trading recommendation: portfolio exposures, bid/ask depth, hedging access, fees and slippage are not established. The report explicitly withholds a trading signal. A future feed with trustworthy NAV timestamps and executable order-book and fee data is required for actionable alerts. The source page may change; a missing or unparseable NAV suppresses the comparison.
+
+One `ChannelPost` row per local hour prevents duplicate messages across restarts. An uncertain Bale response is recorded as failed and **not retried automatically**; check the channel before manually addressing it. The fresh-trade requirement also suppresses publication on holidays or when data is unavailable, though it is not an official exchange calendar. Schedule changes must be updated in the worker.
