@@ -40,7 +40,7 @@ def test_nav_timestamp_and_order_book_guards():
 def test_report_compares_premiums_not_absolute_prices():
     quotes = [enriched("نقران", "1", 1000, 1080, 1090), enriched("سیلور", "2", 2000, 1890, 1900), Quote("سیمین", Decimal(100), Decimal(100), 10, NOW)]
     report = render_report(quotes, NOW)
-    assert "13.00" in report
+    assert "۱۳٫۰۰" in report
     assert "هشدار اختلاف ارزش نسبی" in report
     assert "زمان ثبت سفارش در داده مشخص نیست" in report
     assert opportunity(quotes, NOW + timedelta(minutes=11)) is None

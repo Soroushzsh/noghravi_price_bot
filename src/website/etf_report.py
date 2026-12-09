@@ -147,21 +147,32 @@ def opportunity(quotes, now):
     return (gap, low, high) if gap >= MIN_GROSS_GAP else None
 
 
+def fa(value):
+    return str(value).translate(str.maketrans("0123456789,.", "۰۱۲۳۴۵۶۷۸۹٬٫"))
+
+
 def render_report(quotes, now):
     if len(quotes) < 3:
         raise ValueError("Fewer than three fresh, open silver funds")
-    lines = ["📊 گزارش صندوق‌های نقره", now.astimezone(TEHRAN).strftime("%Y/%m/%d | %H:%M تهران"), "", "نماد | آخرین معامله (ریال) | تغییر"]
+    lines = ["🥈 نبض صندوق‌های نقره", f"🕒 {fa(now.astimezone(TEHRAN).strftime('%Y/%m/%d | %H:%M'))} تهران", "", "💰 آخرین معامله | تغییر روزانه (ریال)"]
     for q in sorted(quotes, key=lambda x: x.volume, reverse=True):
-        lines.append(f"{q.symbol} | {q.last:,.0f} | {q.change:+.2f}٪")
+        lines.append(f"🔸 {q.symbol}: {fa(f'{q.last:,.0f}')} | {fa(f'{q.change:+.2f}')}٪")
+    navs = [q for q in quotes if q.nav and is_fresh(q.nav_time, now)]
+    if navs:
+        lines += ["", "🔹 حباب نسبت به NAV ابطال"]
+        for q in sorted(navs, key=lambda x: (x.last / x.nav - 1)):
+            premium = (q.last / q.nav - 1) * 100
+            lines.append(f"▫️ {q.symbol}: {fa(f'{premium:+.2f}')}٪")
+        lines.append("NAV تازه حداکثر مربوط به ۱۰ دقیقه پیش است؛ حباب بر پایه آخرین معامله محاسبه شده است.")
     lines.append("")
     signal = opportunity(quotes, now)
     if signal:
         gap, low, high = signal
         lines += [f"🔎 هشدار اختلاف ارزش نسبی: {low.symbol} در برابر {high.symbol}",
-                  f"{low.symbol}: عرضه {low.ask:,.0f} ریال ({low.ask_size:,} واحد)، NAV ابطال {low.nav:,.0f} ریال؛ زمان NAV {low.nav_time:%H:%M:%S}",
-                  f"{high.symbol}: تقاضا {high.bid:,.0f} ریال ({high.bid_size:,} واحد)، NAV ابطال {high.nav:,.0f} ریال؛ زمان NAV {high.nav_time:%H:%M:%S}",
-                  f"اختلاف نسبت قیمت به NAV: {gap:.2f} واحد درصد پیش از هزینه‌ها.",
-                  f"دریافت سفارش‌ها: {low.book_received:%H:%M:%S} و {high.book_received:%H:%M:%S}؛ زمان ثبت سفارش در داده مشخص نیست.",
+                  f"🔸 {low.symbol}: عرضه {fa(f'{low.ask:,.0f}')} ریال ({fa(f'{low.ask_size:,}')} واحد) | NAV: {fa(f'{low.nav:,.0f}')} ریال، ساعت {fa(low.nav_time.strftime('%H:%M:%S'))}",
+                  f"🔸 {high.symbol}: تقاضا {fa(f'{high.bid:,.0f}')} ریال ({fa(f'{high.bid_size:,}')} واحد) | NAV: {fa(f'{high.nav:,.0f}')} ریال، ساعت {fa(high.nav_time.strftime('%H:%M:%S'))}",
+                  f"📏 اختلاف نسبت قیمت به NAV: {fa(f'{gap:.2f}')} واحد درصد پیش از هزینه‌ها.",
+                  f"🕒 دریافت سفارش‌ها: {fa(low.book_received.strftime('%H:%M:%S'))} و {fa(high.book_received.strftime('%H:%M:%S'))}؛ زمان ثبت سفارش در داده مشخص نیست.",
                   f"تابلوها: https://www.tsetmc.com/instInfo/{low.code} | https://www.tsetmc.com/instInfo/{high.code}"]
     else:
         lines.append("🔎 اختلاف قابل بررسی با داده تازه و آستانه ۱ واحد درصد یافت نشد؛ نبود داده نیز ممکن است علت باشد.")
