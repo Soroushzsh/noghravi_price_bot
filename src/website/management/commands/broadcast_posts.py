@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from website import channel
 from website.models import BroadcastState, ChannelPost, Prediction, Report
+from silver_bot.quiet_hours import sending_allowed
 
 MODELS = (("report", Report), ("prediction", Prediction))
 
@@ -85,6 +86,8 @@ class Command(BaseCommand):
         state.save(update_fields=["last_scan_at"])
 
     def _publish(self, kind, obj):
+        if not sending_allowed():
+            return
         now = timezone.now()
         post, _ = ChannelPost.objects.get_or_create(kind=kind, object_id=obj.pk)
         if post.status in ("sent", "skipped"):

@@ -1,4 +1,5 @@
 import json, urllib.parse, urllib.request
+from .quiet_hours import require_sending_allowed
 class Bale:
     def __init__(self, token): self.base = f"https://tapi.bale.ai/bot{token}/"
     def call(self, method, **params):
@@ -7,4 +8,6 @@ class Bale:
         if not result.get("ok"): raise RuntimeError(result.get("description", "Bale API error"))
         return result.get("result")
     def validate(self): return self.call("getMe")
-    def send(self, chat_id, text): return self.call("sendMessage", chat_id=chat_id, text=text)
+    def send(self, chat_id, text):
+        require_sending_allowed()
+        return self.call("sendMessage", chat_id=chat_id, text=text)

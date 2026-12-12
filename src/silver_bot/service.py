@@ -4,6 +4,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 from .sources import fetch, fetch_usdt, fetch_xag
 from .aggregation import aggregate, calculate_premiums, TROY_OUNCE_GRAMS
+from .quiet_hours import sending_allowed
 
 PERSIAN_DIGITS = str.maketrans("0123456789.", "۰۱۲۳۴۵۶۷۸۹٫")
 SOURCE_NAMES = {"digikala": "دیجی‌کالا", "noghresea": "نقره‌سی", "tokeniko": "توکنیکو", "melligold": "ملی‌گلد"}
@@ -19,6 +20,7 @@ def _percentage(value):
 
 def should_publish(config, average, last_published, now=None):
     if not config.send_enabled: return False
+    if not sending_allowed(now): return False
     if last_published is None: return True
     previous, published_at = last_published
     now = now or datetime.now(timezone.utc)

@@ -168,6 +168,8 @@ def render_card(kind, obj, directory=None):
 
 
 def send_photo(chat_id, photo_path, caption_text):
+    from silver_bot.quiet_hours import require_sending_allowed
+    require_sending_allowed()
     import io
     import json
     import uuid
