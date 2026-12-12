@@ -45,6 +45,16 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+  etf-reporter:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    command: ["python", "manage.py", "broadcast_etf", "--loop"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
