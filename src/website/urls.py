@@ -1,5 +1,6 @@
 from django.contrib.sitemaps.views import sitemap
 from django.urls import path
+from django.views.decorators.cache import cache_page
 
 from . import views
 from .sitemaps import ReportSitemap, StaticSitemap
@@ -15,7 +16,7 @@ urlpatterns = [
     path("predictions/", views.predictions, name="predictions"),
     path("about/", views.about, name="about"),
     path("robots.txt", views.robots, name="robots"),
-    path("sitemap.xml", sitemap, {"sitemaps": sitemaps}, name="sitemap"),
+    path("sitemap.xml", cache_page(3600)(sitemap), {"sitemaps": sitemaps}, name="sitemap"),
     path("api/v1/market/latest", views.api_latest, name="api_latest"),
     path("api/v1/market/sources", views.api_sources, name="api_sources"),
     path("api/v1/market/summary", views.api_summary, name="api_summary"),

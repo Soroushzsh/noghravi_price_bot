@@ -81,6 +81,14 @@ BALE_BOT_TOKEN = os.getenv("BALE_BOT_TOKEN", "")
 BALE_CHANNEL_ID = os.getenv("BALE_CHANNEL_ID", "")
 BROADCAST_SHARE_DIR = os.getenv("BROADCAST_SHARE_DIR", "/data/share")
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "1800"))
+# In-memory page cache. Price pages use a short lifetime so quotes stay fresh;
+# see website.views for the per-page timeouts.
+CACHES = {
+    "default": {
+        "BACKEND": os.getenv("DJANGO_CACHE_BACKEND", "django.core.cache.backends.locmem.LocMemCache"),
+        "LOCATION": os.getenv("DJANGO_CACHE_LOCATION", "noghre-time-pages"),
+    }
+}
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG

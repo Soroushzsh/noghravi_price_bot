@@ -1,4 +1,5 @@
 import math
+import os
 
 import markdown
 import nh3
@@ -6,10 +7,19 @@ from django.db import connection
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
+from django.views.decorators.cache import cache_page, never_cache
 from django.views.decorators.http import require_GET
 
 from .market import RANGES, history, latest_run, latest_sources, market_latest, summary
 from .models import Prediction, Report
+
+# Price pages carry live quotes, so their cache lifetime stays short; the worker
+# refreshes market data every few minutes anyway.
+PRICE_PAGE_CACHE_SECONDS = int(os.getenv("PRICE_PAGE_CACHE_SECONDS", "30"))
+# Editorial pages change only when a report is published or edited.
+CONTENT_PAGE_CACHE_SECONDS = int(os.getenv("CONTENT_PAGE_CACHE_SECONDS", "120"))
+# Pages that rarely change.
+STATIC_PAGE_CACHE_SECONDS = int(os.getenv("STATIC_PAGE_CACHE_SECONDS", "3600"))
 
 
 def clean_markdown(value):
@@ -29,6 +39,7 @@ def _reading_minutes(text):
     return max(1, math.ceil(len((text or "").split()) / 200))
 
 
+@cache_page(PRICE_PAGE_CACHE_SECONDS)
 def home(request):
     latest = market_latest()
     reports = list(Report.objects.filter(status="published")[:4])
@@ -36,15 +47,18 @@ def home(request):
     return render(request, "website/home.html", {"market": latest["data"], "freshness": latest["freshness"], "market_summary": summary(), "sources": latest_sources(), "reports": reports, "prediction": prediction, "reading_minutes": _reading_minutes})
 
 
+@cache_page(PRICE_PAGE_CACHE_SECONDS)
 def price(request):
     latest = market_latest()
     return render(request, "website/price.html", {"market": latest["data"], "freshness": latest["freshness"], "market_summary": summary(), "sources": latest_sources()})
 
 
+@cache_page(PRICE_PAGE_CACHE_SECONDS)
 def chart(request):
     return render(request, "website/chart.html", {"market": latest_run(), "default_range": "7d"})
 
 
+@cache_page(CONTENT_PAGE_CACHE_SECONDS)
 def reports(request):
     category = request.GET.get("category", "")
     queryset = Report.objects.filter(status="published")
@@ -53,40 +67,48 @@ def reports(request):
     return render(request, "website/reports.html", {"reports": queryset[:30], "active_category": category, "categories": Report.CATEGORY_CHOICES, "reading_minutes": _reading_minutes})
 
 
+@cache_page(CONTENT_PAGE_CACHE_SECONDS)
 def report_detail(request, slug):
     report = get_object_or_404(Report, slug=slug, status="published")
     related = Report.objects.filter(status="published").exclude(pk=report.pk)[:3]
     return render(request, "website/report_detail.html", {"report": report, "report_html": clean_markdown(report.content_markdown), "related": related})
 
 
+@cache_page(CONTENT_PAGE_CACHE_SECONDS)
 def predictions(request):
     records = Prediction.objects.filter(status__in=("published", "resolved"))[:30]
     return render(request, "website/predictions.html", {"predictions": records})
 
 
+@cache_page(STATIC_PAGE_CACHE_SECONDS)
 def about(request):
     return render(request, "website/about.html")
 
 
+@cache_page(STATIC_PAGE_CACHE_SECONDS)
 def robots(request):
     return HttpResponse(f"User-agent: *\nAllow: /\nDisallow: /admin/\nSitemap: {request.build_absolute_uri('/sitemap.xml')}\n", content_type="text/plain")
 
 
+@never_cache
 @require_GET
 def api_latest(request):
     return JsonResponse(market_latest())
 
 
+@never_cache
 @require_GET
 def api_sources(request):
     return JsonResponse({"sources": latest_sources()})
 
 
+@never_cache
 @require_GET
 def api_summary(request):
     return JsonResponse(summary())
 
 
+@never_cache
 @require_GET
 def api_history(request):
     range_name = request.GET.get("range", "7d")
@@ -137,6 +159,7 @@ def api_latest_prediction(request):
     return JsonResponse({"prediction": _prediction_json(prediction) if prediction else None})
 
 
+@never_cache
 @require_GET
 def api_health(request):
     try:
