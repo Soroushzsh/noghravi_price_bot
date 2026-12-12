@@ -2,35 +2,18 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-import json
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+import tehran_stocks as ts
+from tehran_stocks.exceptions import InstrumentNotFoundError
 
 TEHRAN = ZoneInfo("Asia/Tehran")
 SYMBOLS = ("نقرسا", "نقرابی", "نقرا", "نقرین", "ماه", "آرژان", "سیمین", "سیان", "سیلور", "سیلوا", "پلاتا", "نقراط", "نقراتی", "نقران", "نقرآمد", "نقرفام", "یاس", "سیگلو")
-API = "https://cdn.tsetmc.com/api/"
 MAX_AGE = timedelta(minutes=10)
 MIN_GROSS_GAP = Decimal("1.0")  # percentage points; a watchlist threshold, not expected profit
 
 
 def normalize(value):
     return str(value).strip().replace("ي", "ی").replace("ك", "ک").replace("‌", "")
-
-
-def get_json(url):
-    request = Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-    with urlopen(request, timeout=15) as response:
-        return json.load(response, parse_float=Decimal)
-
-
-def market_watch():
-    params = {"market": 0, "withBestLimits": "false", "hEven": 0, "RefID": 0}
-    params.update({f"paperTypes[{i}]": i + 1 for i in range(9)})
-    data = get_json(API + "ClosingPrice/GetMarketWatch?" + urlencode(params)).get("marketwatch")
-    if not isinstance(data, list):
-        raise ValueError("Invalid market watch response")
-    return [x for x in data if normalize(x.get("lva", "")) in SYMBOLS]
 
 
 @dataclass(frozen=True)
@@ -114,24 +97,35 @@ def enrich_quote(quote, nav_data, book_data, received):
 
 def fetch_quotes(now):
     quotes = []
-    for row in market_watch():
-        try:
-            code = str(row["insCode"])
-            if not code.isdigit():
-                continue
-            detail = get_json(API + "ClosingPrice/GetClosingPriceInfo/" + code)
-            quote = read_quote(row, detail, datetime.now(TEHRAN))
-            if not quote:
+    with ts.Client(timeout=15, max_retries=0) as client:
+        for symbol in SYMBOLS:
+            try:
+                code = client.resolve(symbol)
+                raw = client.prices.quote(code)
+                detail = {"closingPriceInfo": {"instrumentState": {"cEtaval": raw.state},
+                          "dEven": raw.date.strftime("%Y%m%d") if raw.date else None,
+                          "hEven": raw.time.replace(":", ""), "pDrCotVal": raw.last,
+                          "priceYesterday": raw.yesterday, "qTotTran5J": raw.volume}}
+                quote = read_quote({"lva": symbol, "insCode": code}, detail, datetime.now(TEHRAN))
+                if not quote or str(raw.ins_code) != code:
+                    continue
+            except InstrumentNotFoundError:
                 continue
             try:
-                nav = get_json(API + "Fund/GetETFByInsCode/" + code)
-                book = get_json(API + "BestLimits/" + code)
-                quote = enrich_quote(quote, nav, book, datetime.now(TEHRAN))
-            except (OSError, ValueError, KeyError, TypeError):
+                fund = client.funds.etf(code)
+                book = client.prices.order_book(code)
+                nav = {"etf": {"insCode": fund.ins_code,
+                       "deven": fund.date.strftime("%Y%m%d") if fund.date else None,
+                       "hEven": fund.time.replace(":", ""), "pRedTran": fund.redemption_nav}}
+                levels = [{"number": level.row, "pMeDem": level.bid_price,
+                           "qTitMeDem": level.bid_volume, "pMeOf": level.ask_price,
+                           "qTitMeOf": level.ask_volume} for level in book.levels]
+                if str(book.ins_code) != code:
+                    levels = []
+                quote = enrich_quote(quote, nav, {"bestLimits": levels}, datetime.now(TEHRAN))
+            except InstrumentNotFoundError:
                 pass
             quotes.append(quote)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
     return quotes
 
 

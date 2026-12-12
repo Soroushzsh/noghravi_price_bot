@@ -37,6 +37,77 @@ def test_nav_timestamp_and_order_book_guards():
     assert enriched("نقران", "1", 1000, 1001, 1000).bid is None
 
 
+def test_tehran_stocks_client_maps_fresh_quote_nav_and_book(monkeypatch):
+    from types import SimpleNamespace
+    from website import etf_report
+    from tehran_stocks.types.price import Quote as StockQuote, OrderBook, OrderBookLevel
+    from tehran_stocks.types.disclosure import ETFInfo
+    now = datetime.now(TEHRAN)
+    code = "123456789"
+    raw = StockQuote(ins_code=code, date=now.date(), time=now.strftime("%H:%M:%S"),
+                     last=1000, yesterday=990, volume=10, state="A")
+    fund = ETFInfo(ins_code=code, date=now.date(), time=now.strftime("%H:%M:%S"), redemption_nav=1010)
+    book = OrderBook(ins_code=code, levels=(OrderBookLevel(row=1, bid_price=999, bid_volume=10,
+                                                          ask_price=1001, ask_volume=20),))
+    class Client:
+        def __init__(self, **kwargs):
+            self.prices = SimpleNamespace(quote=lambda value: raw, order_book=lambda value: book)
+            self.funds = SimpleNamespace(etf=lambda value: fund)
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def resolve(self, symbol): return code
+    monkeypatch.setattr(etf_report.ts, "Client", Client)
+    monkeypatch.setattr(etf_report, "SYMBOLS", ("نقران",))
+    result = etf_report.fetch_quotes(now)
+    assert len(result) == 1
+    assert result[0].last == Decimal("1000")
+    assert result[0].nav == Decimal("1010")
+    assert result[0].bid == Decimal("999") and result[0].ask_size == 20
+
+
+def test_tehran_stocks_http_forbidden_stops_collection(monkeypatch):
+    from website import etf_report
+    from tehran_stocks.exceptions import TSETMCError
+    class Client:
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def resolve(self, symbol): raise TSETMCError("Forbidden", status_code=403)
+    monkeypatch.setattr(etf_report.ts, "Client", Client)
+    with pytest.raises(TSETMCError) as error:
+        etf_report.fetch_quotes(NOW)
+    assert error.value.status_code == 403
+
+
+def test_tehran_stocks_parses_tsetmc_responses(monkeypatch):
+    import httpx2
+    import tehran_stocks
+    from website import etf_report
+    now = datetime.now(TEHRAN)
+    code = "123456789"
+    def respond(request):
+        path = request.url.path
+        if "GetClosingPriceInfo" in path:
+            data = detail(now)
+        elif "GetETFByInsCode" in path:
+            data = {"etf": {"insCode": code, "deven": int(now.strftime("%Y%m%d")),
+                            "hEven": int(now.strftime("%H%M%S")), "pRedTran": 1010}}
+        elif "BestLimits" in path:
+            data = {"bestLimits": [{"number": 1, "pMeDem": 999, "qTitMeDem": 10,
+                                    "pMeOf": 1001, "qTitMeOf": 20}]}
+        else:
+            raise AssertionError(f"Unexpected request: {path}")
+        return httpx2.Response(200, json=data)
+    client = tehran_stocks.Client(transport=httpx2.MockTransport(respond), max_retries=0)
+    monkeypatch.setattr(client, "resolve", lambda symbol: code)
+    monkeypatch.setattr(etf_report.ts, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(etf_report, "SYMBOLS", ("نقران",))
+    result = etf_report.fetch_quotes(now)
+    assert len(result) == 1
+    assert result[0].last == Decimal("1000") and result[0].nav == Decimal("1010")
+    assert result[0].ask == Decimal("1001") and result[0].bid_size == 10
+
+
 def test_report_compares_premiums_not_absolute_prices():
     quotes = [enriched("نقران", "1", 1000, 1080, 1090), enriched("سیلور", "2", 2000, 1890, 1900), Quote("سیمین", Decimal(100), Decimal(100), 10, NOW)]
     report = render_report(quotes, NOW)
