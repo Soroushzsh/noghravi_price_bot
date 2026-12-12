@@ -1,16 +1,15 @@
 import os
 import time
 
-from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from website import channel, etf_report
-from website.models import ChannelPost
+from website import etf_report
+from website.models import Report
 
 
 class Command(BaseCommand):
-    help = "Publish hourly silver ETF snapshots to Bale."
+    help = "Publish hourly silver ETF snapshots to the website."
 
     def add_arguments(self, parser):
         parser.add_argument("--loop", action="store_true")
@@ -34,32 +33,23 @@ class Command(BaseCommand):
         if not dry_run and (now.weekday() not in (5, 6, 0, 1, 2) or now.hour not in range(12, 19) or now.minute > 2):
             return
         quotes = etf_report.fetch_quotes(now)
-        text = etf_report.render_report(quotes, timezone.now().astimezone(etf_report.TEHRAN))
+        published_at = timezone.now()
+        report_time = published_at.astimezone(etf_report.TEHRAN)
+        # A long collection must not turn old prices into a current report.
+        quotes = [q for q in quotes if etf_report.is_fresh(q.timestamp, report_time)]
+        text = etf_report.render_report(quotes, report_time)
         if dry_run:
             self.stdout.write(text)
             return
-        if not settings.BALE_BOT_TOKEN or not settings.BALE_CHANNEL_ID:
-            raise ValueError("Bale channel is not configured")
-        slot = int(now.strftime("%Y%m%d%H"))
-        post, created = ChannelPost.objects.get_or_create(kind="etf", object_id=slot)
-        if not created:
-            return
-        # Claim before sending. A crash or uncertain network result requires manual
-        # inspection, not an automatic retry that could duplicate a public post.
-        post.status = "sending"
-        post.sending_at = timezone.now()
-        post.attempts = 1
-        post.save(update_fields=["status", "sending_at", "attempts"])
-        try:
-            message = channel.send_text(settings.BALE_CHANNEL_ID, text)
-            if not isinstance(message, dict) or not message.get("message_id"):
-                raise ValueError("Unconfirmed Bale delivery")
-            post.status = "sent"
-            post.bale_message_id = message["message_id"]
-            post.sent_at = timezone.now()
-            post.save(update_fields=["status", "bale_message_id", "sent_at"])
-        except Exception:
-            post.status = "failed"
-            post.error = "Delivery unconfirmed; inspect channel before retrying."
-            post.save(update_fields=["status", "error"])
-            raise
+        slot = now.strftime("%Y%m%d-%H")
+        title = f"نبض صندوق‌های نقره | {etf_report.fa(now.strftime('%Y/%m/%d %H:%M'))}"
+        summary = "گزارش قیمت و حباب صندوق‌های نقره بر پایه داده‌های تازه بازار."
+        report, created = Report.objects.get_or_create(
+            slug=f"silver-etf-{slot}",
+            defaults={"title": title, "summary": summary,
+                      "content_markdown": text.replace("\n", "  \n"),
+                      "category": "iran_market", "status": "published",
+                      "published_at": published_at},
+        )
+        if created:
+            self.stdout.write(f"Published ETF report: {report.slug}")

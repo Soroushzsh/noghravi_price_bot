@@ -5,7 +5,7 @@ import pytest
 
 from website.etf_report import TEHRAN, Quote, enrich_quote, opportunity, read_quote, render_report
 from website.management.commands.broadcast_etf import Command
-from website.models import ChannelPost
+from website.models import BroadcastState, ChannelPost, Report
 
 
 NOW = datetime(2026, 12, 9, 15, 0, tzinfo=TEHRAN)
@@ -50,32 +50,36 @@ def test_report_compares_premiums_not_absolute_prices():
 
 
 @pytest.mark.django_db
-def test_publisher_deduplicates_an_hour(monkeypatch, settings):
+def test_publisher_creates_one_website_report_and_uses_broadcaster(monkeypatch, settings, tmp_path):
+    from website import channel
+    from website.management.commands.broadcast_posts import Command as Broadcaster
     monkeypatch.setenv("ETF_REPORT_ENABLED", "true")
     monkeypatch.setattr("website.management.commands.broadcast_etf.timezone.now", lambda: NOW)
     monkeypatch.setattr("website.etf_report.fetch_quotes", lambda now: [Quote(s, Decimal(100), Decimal(100), 10, NOW) for s in ("نقران", "سیلور", "سیمین")])
     sent = []
-    monkeypatch.setattr("website.channel.send_text", lambda chat_id, text: sent.append(text) or {"message_id": 42})
-    settings.BALE_BOT_TOKEN, settings.BALE_CHANNEL_ID = "test", "test"
+    settings.BALE_CHANNEL_ID = "test"
+    settings.BROADCAST_SHARE_DIR = str(tmp_path)
+    settings.SITE_URL = "https://noghretime.ir"
+    BroadcastState.objects.create(started_at=NOW - timedelta(hours=1))
+    monkeypatch.setattr(channel, "send_photo", lambda chat_id, path, text: sent.append(text) or {"message_id": 42})
     Command().scan()
     Command().scan()
+    report = Report.objects.get(slug="silver-etf-20261209-15")
+    assert report.status == "published"
+    assert "نقران" in report.content_markdown
+    assert len(sent) == 0
+    Broadcaster().scan()
+    Broadcaster().scan()
     assert len(sent) == 1
-    assert ChannelPost.objects.get(kind="etf").status == "sent"
+    assert "/reports/silver-etf-20261209-15/" in sent[0]
+    assert ChannelPost.objects.get(kind="report", object_id=report.id).status == "sent"
 
 
 @pytest.mark.django_db
-def test_uncertain_send_does_not_retry(monkeypatch, settings):
+def test_stale_data_is_not_published(monkeypatch):
     monkeypatch.setenv("ETF_REPORT_ENABLED", "true")
     monkeypatch.setattr("website.management.commands.broadcast_etf.timezone.now", lambda: NOW)
-    monkeypatch.setattr("website.etf_report.fetch_quotes", lambda now: [Quote(s, Decimal(100), Decimal(100), 10, NOW) for s in ("نقران", "سیلور", "سیمین")])
-    calls = []
-    def fail(chat_id, text):
-        calls.append(text)
-        raise TimeoutError()
-    monkeypatch.setattr("website.channel.send_text", fail)
-    settings.BALE_BOT_TOKEN, settings.BALE_CHANNEL_ID = "test", "test"
-    with pytest.raises(TimeoutError):
+    monkeypatch.setattr("website.etf_report.fetch_quotes", lambda now: [Quote(s, Decimal(100), Decimal(100), 10, NOW - timedelta(minutes=11)) for s in ("نقران", "سیلور", "سیمین")])
+    with pytest.raises(ValueError):
         Command().scan()
-    Command().scan()
-    assert len(calls) == 1
-    assert ChannelPost.objects.get(kind="etf").status == "failed"
+    assert not Report.objects.exists()
