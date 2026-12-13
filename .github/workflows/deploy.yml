@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      proxy_only:
+        description: Reload only the shared Caddy routes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -50,6 +55,31 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+        with:
+          fetch-depth: 0
+
+      - name: Choose deployment scope
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+          MANUAL_PROXY: ${{ inputs.proxy_only }}
+        run: |
+          set -euo pipefail
+          proxy=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git diff --no-renames --name-only -z "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/paths"
+            proxy=true
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                Caddyfile|.github/workflows/deploy.yml) ;;
+                *) proxy=false ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          elif [[ "$MANUAL_PROXY" == true ]]; then
+            proxy=true
+          fi
+          echo "proxy=$proxy" >> "$GITHUB_OUTPUT"
+
       - name: Configure production SSH
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -81,7 +111,12 @@ jobs:
             StrictHostKeyChecking yes
           EOF
 
+      - name: Sync only Caddyfile
+        if: steps.scope.outputs.proxy == 'true'
+        run: rsync -azc -e ssh Caddyfile noghre-production:./
+
       - name: Sync files to server
+        if: steps.scope.outputs.proxy == 'false'
         run: |
           set -euo pipefail
           rsync -az --delete \
@@ -100,5 +135,11 @@ jobs:
             --exclude '*.sqlite3' \
             -e ssh ./ noghre-production:./
 
+      - name: Validate and gracefully reload the synced proxy
+        run: |
+          set -euo pipefail
+          sha256sum Caddyfile | cut -d' ' -f1 | ssh noghre-production reload-noghre-proxy
+
       - name: Rebuild and verify containers
+        if: steps.scope.outputs.proxy == 'false'
         run: ssh noghre-production deploy-noghre-time

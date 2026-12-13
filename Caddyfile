@@ -8,3 +8,5 @@
         Permissions-Policy "geolocation=(), microphone=(), camera=()"
     }
 }
+
+import /config/wishnet/*.caddy
