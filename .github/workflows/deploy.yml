@@ -42,7 +42,13 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Run test suite
-        run: python -m pytest -q
+        # Publishing tests use wall time. Start pytest at 13:30 Tehran.
+        # Explicit quiet-hour boundary cases still run. Only pytest sees this clock.
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends faketime
+          FAKETIME_DONT_FAKE_MONOTONIC=1 faketime -f "@$(date -u +%F) 10:00:00" python -m pytest -q
 
   deploy:
     name: Deploy to production server
